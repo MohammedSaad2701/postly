@@ -18,6 +18,14 @@ const postSchema = new Schema(
       type: String,
       enum: ["image", "video"],
     },
+    mediaUpload: {
+      type: new Schema({
+        bytes: { type: Buffer, required: true },
+        contentType: { type: String, required: true },
+        uploadedAt: { type: Date, required: true },
+      }, { _id: false }),
+      select: false,
+    },
     platforms: [
       {
         type: String,

@@ -3,6 +3,10 @@ import { Post } from "../models/Post.js";
 import { ActivityLog } from "../models/ActivityLog.js";
 import { Account } from "../models/Account.js";
 import zernio from "../config/zernio.js";
+import { uploadZernioMedia } from "./zernioMedia.js";
+
+// Zernio can expire unused uploads after one day on zero-retention accounts.
+const MEDIA_REFRESH_AFTER_MS = 23 * 60 * 60 * 1000;
 
 // Global Lock Flag to prevent overlapping executions
 let isRunning = false;
@@ -19,7 +23,7 @@ export const initScheduler = (): void => {
       const postsToPublish = await Post.find({
         status: "scheduled",
         scheduledFor: { $lte: now },
-      });
+      }).select("+mediaUpload");
 
       if (postsToPublish.length === 0) {
         isRunning = false;
@@ -74,10 +78,15 @@ export const initScheduler = (): void => {
             platforms: zernioPlatforms,
           };
 
+          const media = post.mediaUpload;
+          if (media && (post.retries > 0 || Date.now() - media.uploadedAt.getTime() >= MEDIA_REFRESH_AFTER_MS)) {
+            post.mediaUrl = await uploadZernioMedia(media.bytes, media.contentType);
+            media.uploadedAt = new Date();
+          }
           if (post.mediaUrl) {
             payload.mediaItems = [
               {
-                type: post.mediaType || "image",
+                type: media?.contentType === "image/gif" ? "gif" : post.mediaType || "image",
                 url: post.mediaUrl,
               },
             ];
@@ -91,6 +100,7 @@ export const initScheduler = (): void => {
           }
 
           post.status = "published";
+          post.mediaUpload = undefined;
           await post.save();
 
           await ActivityLog.create({

@@ -35,7 +35,7 @@ Live Demo:
 - **Text AI:** Google Gemini API
 - **Visual AI:** OpenAI, Cloudflare Workers AI, Hugging Face or Gemini
 - **Social Automation:** Zernio API
-- **Media Storage:** Cloudinary
+- **Media Storage:** Postly drafts and Zernio uploads
 - **Deployment:** Vercel (Frontend), Render (Backend)
 
 ---
@@ -46,8 +46,8 @@ Live Demo:
 2. **Account Linking:** Users authenticate social handles, which are linked through Zernio SDK/API.
 3. **AI Generation:**
    - **Post Copy:** Users input prompts -> Google Gemini API generates structured text.
-   - **Visuals:** The composer checks generated images against the original brief with Gemini when configured, then uploads accepted images to Cloudinary.
-4. **Scheduling & Execution:** Posts scheduled by users are queued in MongoDB. Node-Cron periodically checks and triggers the Zernio API to publish live content.
+   - **Visuals:** The composer asks Gemini to check generated images against the original brief when configured. If the review takes longer than eight seconds, the composer can save the generated image without a relevance verdict.
+4. **Scheduling & Execution:** Postly uploads new media to Zernio when the user schedules the post and queues it in MongoDB. Node-Cron refreshes older uploads when needed and publishes through Zernio at the selected time.
 
 ---
 
@@ -61,5 +61,7 @@ Keep `GEMINI_API_KEY` in `backend/.env` for captions and visual checks. Configur
 | [Cloudflare Workers AI](https://developers.cloudflare.com/changelog/post/2026-01-15-flux-2-klein-4b-workers-ai/) | `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` with Workers AI access | Uses Gemini to plan the scene and FLUX.2 Klein 4B to generate it. Cloudflare provides a [daily free allowance](https://developers.cloudflare.com/workers-ai/platform/pricing/). This path uses no web search. |
 
 OpenAI takes priority when both are configured. Leaving both options blank keeps the existing Hugging Face and Gemini image services. A failed request to a selected provider leaves the caption available for retry. Regenerating an image keeps the previous one until the replacement succeeds.
+
+For local evaluation of [NVIDIA Cosmos 3 Nano](https://build.nvidia.com/nvidia/cosmos3-nano/apireference), set `NODE_ENV=development`, `NVIDIA_IMAGE_TRIAL=true` and `NVIDIA_API_KEY` in `backend/.env`, then restart the backend. This gives NVIDIA priority over OpenAI. When both Cloudflare settings are present, the composer falls back to Cloudflare if NVIDIA is unavailable, rate limited or takes longer than 15 seconds. Image generation and review share a 45-second deadline. Check the backend log for the provider and fallback reason. Authentication failures and rejected briefs stop generation. Use nonconfidential test briefs for the trial.
 
 When AI image is on, choose **Post + image** to generate both. Switching it on with a filled brief starts the request immediately. Switching it off before writing creates a caption-only workflow. The selected provider receives the brief and caption or a derived visual description. Gemini receives generated images for review when configured.

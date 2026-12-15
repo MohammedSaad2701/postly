@@ -56,7 +56,7 @@ function AIComposer() {
   ]
 
   const handleGenerate = async (includeImage: boolean) => {
-    if (loading) return
+    if (loading || busyId) return
     if (!prompt.trim()) {
       toast.error("Please enter a prompt")
       return
@@ -64,19 +64,22 @@ function AIComposer() {
     setLoading(true)
 
     try {
-      const { data } = await api.post("/api/posts/generate", { prompt, tone, generateImage: includeImage }, { timeout: 215000 })
+      const { data } = await api.post("/api/posts/generate", {
+        prompt, tone, generateImage: includeImage, deferImage: includeImage,
+      }, { timeout: 35000 })
       const generationData = data.data || data;
       setGenerations((prev) => [generationData, ...prev])
       setActiveScheduler(generationData)
       if (generationData.captionFallback) {
-        toast("Image ready. Caption unavailable, so review and edit your prompt before scheduling.", { duration: 7000 })
-      } else if (data.imageUnavailable || (includeImage && !generationData.mediaUrl)) {
-        toast.error(`Caption saved. ${data.imageError || "Use Add image to retry."}`, { duration: 8000 })
+        toast("Draft saved with your original brief. Edit it before scheduling.", { duration: 7000 })
       } else {
-        toast.success(includeImage ? "Post and image ready" : "Caption ready")
+        toast.success(includeImage && !generationData.mediaUrl ? "Caption saved. Creating image…" : "Caption ready")
       }
+      if (includeImage && !generationData.mediaUrl) void handleAddImage(generationData._id, generationData.content, false)
     } catch (error: any) {
-      toast.error(error.response?.data?.message || "Generation failed. Please try again.")
+      toast.error(error.response?.data?.message || (error.code === "ECONNABORTED"
+        ? "Draft confirmation timed out. Refresh the page to check whether it was saved."
+        : "Generation failed. Please try again."))
     } finally {
       setLoading(false)
     }
@@ -99,15 +102,17 @@ function AIComposer() {
     }
   }
 
-  const handleAddImage = async (id: string, caption?: string) => {
+  const handleAddImage = async (id: string, caption?: string, replace = true) => {
     setBusyId(id)
     try {
-      const { data } = await api.post(`/api/posts/generations/${id}/image`, { replace: true, caption }, { timeout: 215000 })
+      const { data } = await api.post(`/api/posts/generations/${id}/image`, { replace, caption }, { timeout: 70000 })
       setGenerations(prev => prev.map(gen => gen._id === id ? data.data : gen))
       setActiveScheduler((current: any) => current?._id === id ? { ...data.data, content: current.content } : current)
       toast.success("Image attached")
     } catch (error: any) {
-      toast.error(error.response?.data?.message || "Could not attach an image. Please try again.")
+      toast.error(error.response?.data?.message || (error.code === "ECONNABORTED"
+        ? "Your draft is saved. Refresh the page to check whether the image finished."
+        : "Could not attach an image. Please try again."))
     } finally {
       setBusyId(null)
     }
@@ -167,7 +172,7 @@ function AIComposer() {
             disabled={loading}
             maxLength={1000}
             aria-label="Post brief"
-            placeholder="Who is this for, what’s happening, and what should they do? Example: Invite Bengaluru runners to our free 5K at Cubbon Park this Sunday at 7 am. Ask them to bring a friend."
+            placeholder="Write a post introducing our new iced matcha latte. Invite people to try it this weekend. Show the drink in a clear glass by a sunny café window."
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
           />
@@ -175,7 +180,7 @@ function AIComposer() {
           <div className="absolute bottom-4 right-2.5 flex items-center gap-1 sm:gap-3 text-sm">
             <label className="relative inline-flex cursor-pointer items-center gap-2 p-2 text-xs font-medium text-slate-700">
               <input type="checkbox" role="switch" aria-label="AI image" className="peer sr-only"
-                checked={generateImage} disabled={loading}
+                checked={generateImage} disabled={loading || !!busyId}
                 aria-describedby="image-toggle-help"
                 onChange={event => {
                   const enabled = event.target.checked
@@ -189,13 +194,13 @@ function AIComposer() {
             <button
               type="button"
               onClick={() => handleGenerate(generateImage)}
-              disabled={loading}
+              disabled={loading || !!busyId}
               className="bg-amber-400 hover:bg-amber-500 text-slate-900 flex items-center gap-2 px-4 py-2 rounded-none font-medium transition-colors disabled:opacity-50"
             >
               {loading ? (
                 <>
                   <Loader2Icon className="size-4 animate-spin" />
-                  <span role="status">{generateImage ? "Creating image…" : "Writing caption…"}</span>
+                  <span role="status">Writing caption…</span>
                 </>
               ) : (
                 <>
@@ -273,7 +278,7 @@ function AIComposer() {
                   </div>
                 )}
 
-                <button type="button" disabled={!!busyId} onClick={() => handleAddImage(gen._id)}
+                <button type="button" disabled={loading || !!busyId} onClick={() => handleAddImage(gen._id)}
                     className="flex items-center justify-center gap-2 py-2 border border-slate-200 text-sm text-slate-700 hover:bg-amber-50 disabled:opacity-50">
                     {busyId === gen._id ? <Loader2Icon className="size-4 animate-spin" /> : <ImagePlusIcon className="size-4" />}
                     {busyId === gen._id ? "Working…" : gen.mediaUrl ? "Regenerate image" : "Add image"}
@@ -285,10 +290,10 @@ function AIComposer() {
                     onClick={() => setActiveScheduler(gen)}
                     className="flex-1 bg-amber-400 hover:bg-amber-500 text-slate-900 text-xs py-2.5 rounded-none font-medium transition-all"
                   >
-                    {gen.mediaUrl?.startsWith("data:") ? "Preview & download" : "Schedule Post"}
+                    Schedule Post
                   </button>
                   <button type="button" title="Delete generation" aria-label="Delete generation"
-                    disabled={!!busyId} onClick={() => handleDelete(gen._id)}
+                    disabled={loading || !!busyId} onClick={() => handleDelete(gen._id)}
                     className="p-2.5 text-slate-500 hover:text-red-700 hover:bg-red-50 disabled:opacity-50">
                     <Trash2Icon className="size-4" />
                   </button>
@@ -338,13 +343,13 @@ function AIComposer() {
                   value={activeScheduler.content}
                   onChange={(event) => setActiveScheduler({ ...activeScheduler, content: event.target.value })}
                 />
-                <button type="button" disabled={!!busyId || scheduling} onClick={() => handleAddImage(activeScheduler._id, activeScheduler.content)}
+                <button type="button" disabled={loading || !!busyId || scheduling} onClick={() => handleAddImage(activeScheduler._id, activeScheduler.content)}
                   className="block text-sm font-medium underline disabled:opacity-50">
                   {busyId === activeScheduler._id ? "Creating image…" : activeScheduler.mediaUrl ? "Regenerate image" : "Add image"}
                 </button>
                 {activeScheduler.mediaUrl?.startsWith("data:") && (
                   <div className="text-sm text-amber-900">
-                    Saved in Postly. Cloudinary upload failed. Scheduling will retry the upload.
+                    Saved in Postly. The image uploads to Zernio when you schedule.
                     <a className="block underline font-semibold mt-2" href={activeScheduler.mediaUrl} download="postly-image">Download image</a>
                   </div>
                 )}
@@ -421,7 +426,7 @@ function AIComposer() {
                 {scheduling ? (
                   <>
                     <Loader2Icon className="size-4 animate-spin" />
-                    <span>Scheduling...</span>
+                    <span>{activeScheduler.mediaUrl?.startsWith("data:") ? "Uploading and scheduling…" : "Scheduling…"}</span>
                   </>
                 ) : (
                   <>

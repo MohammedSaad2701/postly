@@ -231,7 +231,7 @@ function Scheduler() {
               {loading ? (
                 <>
                   <div className="size-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                  Scheduling...
+                  {mediaFile ? "Uploading and scheduling…" : "Scheduling…"}
                 </>
               ) : (
                 <>

@@ -30,7 +30,7 @@ const authLimiter = rateLimit({
   message: { success: false, message: "Too many requests, try again later" },
 });
 
-const aiLimiter = rateLimit({
+const createAiLimiter = () => rateLimit({
   windowMs: 60 * 60 * 1000,
   max: 30,
   message: { success: false, message: "AI generation limit reached, try again later" },
@@ -45,7 +45,8 @@ app.get('/', (_req: Request, res: Response) => {
 app.use("/api/auth", authLimiter, authRouter)
 app.use("/api/oauth", socialAuthRoutes)
 app.use("/api/accounts", accountRouter)
-app.use(["/api/posts/generate", "/api/posts/generations/:id/image"], aiLimiter);
+app.use("/api/posts/generate", createAiLimiter());
+app.use("/api/posts/generations/:id/image", createAiLimiter());
 app.use("/api/posts", postRouter)
 app.use("/api/activity", activityRouter)
 

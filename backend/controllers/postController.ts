@@ -3,8 +3,8 @@ import { isObjectIdOrHexString } from "mongoose";
 import { addImage, compose } from "../services/composer.js";
 import { Generation } from "../models/Generation.js";
 import { AuthRequest } from "../middlewares/authMiddleware.js";
-import { cloudinary } from "../config/cloudinary.js";
 import { Post } from "../models/Post.js";
+import { uploadZernioMedia } from "../services/zernioMedia.js";
 
 export const generatePost = async (
   req: AuthRequest,
@@ -19,6 +19,7 @@ export const generatePost = async (
       res.status(400).json({ success: false, message: "Invalid image option" });
       return;
     }
+    const deferImage = generateImage && req.body.deferImage === true;
     if (!prompt) {
       res.status(400).json({
         success: false,
@@ -44,7 +45,9 @@ export const generatePost = async (
       res.status(400).json({ success: false, message: "Prompt is required" });
       return;
     }
-    const { content, mediaUrl, captionFallback, imageError } = await compose(prompt.trim(), tone, generateImage, String(req.user._id));
+    const { content, mediaUrl, captionFallback, imageError } = await compose(
+      prompt.trim(), tone, generateImage, String(req.user._id), { deferImage },
+    );
 
     const generation = await Generation.create({
       user: req.user._id,
@@ -60,7 +63,7 @@ export const generatePost = async (
       success: true,
       data: generation,
       imageError,
-      imageUnavailable: generateImage && !mediaUrl,
+      imageUnavailable: generateImage && !deferImage && !mediaUrl,
     });
   } catch (error) {
     next(error);
@@ -167,6 +170,7 @@ export const schedulePost = async (
 
     let mediaUrl: string | undefined = req.body.mediaUrl;
     let mediaType: "image" | "video" | undefined = req.body.mediaType;
+    let file = req.file && { bytes: req.file.buffer, contentType: req.file.mimetype };
 
     if (req.body.storedImageId && !req.file) {
       const stored = await Generation.findOne({ _id: req.body.storedImageId, user: req.user._id });
@@ -175,37 +179,23 @@ export const schedulePost = async (
         return;
       }
       mediaUrl = stored.mediaUrl;
-      if (mediaUrl.startsWith("data:image/")) {
-        try {
-          const upload = await cloudinary.uploader.upload(mediaUrl, { folder: "saas_social_posts", timeout: 15000 });
-          if (!upload.secure_url) throw new Error("Missing image URL");
-          mediaUrl = upload.secure_url;
-          stored.mediaUrl = mediaUrl;
-          await stored.save();
-        } catch {
-          res.status(503).json({ success: false, message: "Check Cloudinary credentials before scheduling. Your image is saved." });
-          return;
-        }
-      }
       mediaType = "image";
+      const inline = /^data:(image\/[^;]+);base64,(.+)$/.exec(mediaUrl);
+      if (inline) file = { bytes: Buffer.from(inline[2], "base64"), contentType: inline[1] };
     }
 
-    if (req.file) {
-      const result = await new Promise<any>((resolve, reject) => {
-        const stream = cloudinary.uploader.upload_stream(
-          {
-            resource_type: "auto",
-            folder: "saas_social_posts",
-          },
-          (error, result) => {
-            if (error) reject(error);
-            else resolve(result);
-          }
-        );
-        stream.end(req.file!.buffer);
-      });
-      mediaUrl = result.secure_url;
-      mediaType = result.resource_type === "video" ? "video" : "image";
+    if (file) {
+      try {
+        mediaUrl = await uploadZernioMedia(file.bytes, file.contentType);
+        mediaType = file.contentType.startsWith("video/") ? "video" : "image";
+      } catch (error) {
+        console.warn("Zernio scheduling upload failed", error instanceof Error ? error.name : "unknown error");
+        res.status(503).json({
+          success: false,
+          message: "Zernio could not upload the media. Try scheduling again.",
+        });
+        return;
+      }
     }
 
     const post = await Post.create({
@@ -214,11 +204,14 @@ export const schedulePost = async (
       platforms: parsePlatforms,
       mediaUrl,
       mediaType,
+      mediaUpload: file ? { ...file, uploadedAt: new Date() } : undefined,
       scheduledFor: scheduledDate,
       status: status || "scheduled",
     });
 
-    res.status(201).json({ success: true, post });
+    const responsePost = post.toObject();
+    delete responsePost.mediaUpload;
+    res.status(201).json({ success: true, post: responsePost });
   } catch (error) {
     next(error);
   }

@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 export class ImageError extends Error {
   readonly status = 503;
 }
+
+class NvidiaUnavailable extends ImageError {}
 
 export function imageData(encoded: unknown) {
   if (typeof encoded !== "string" || encoded.length > 10_666_668) {
@@ -20,20 +23,30 @@ export function imageData(encoded: unknown) {
 }
 
 async function requestImage(provider: "OpenAI" | "Cloudflare" | "NVIDIA", url: string, token: string, body: string | FormData, signal: AbortSignal) {
-  const response = await fetch(url, {
+  const send = () => fetch(url, {
     method: "POST",
     signal,
     headers: {
       Authorization: `Bearer ${token}`,
+      Accept: "application/json",
       ...(typeof body === "string" ? { "Content-Type": "application/json" } : {}),
     },
     body,
   });
+  let response = await send();
+  if (provider === "Cloudflare" && [502, 503, 504].includes(response.status)) {
+    await response.body?.cancel();
+    await delay(1000, undefined, { signal });
+    response = await send();
+  }
   if (!response.ok) {
     console.warn("Image request failed", provider, response.status);
-    if (provider === "NVIDIA" && [404, 410, 429, 503].includes(response.status)) return null;
+    if (provider === "NVIDIA" && ([404, 410, 429].includes(response.status) || response.status >= 500)) {
+      throw new NvidiaUnavailable(`NVIDIA Cosmos is unavailable (HTTP ${response.status}).`);
+    }
     if ([401, 403].includes(response.status)) throw new ImageError(`Check the server's ${provider} credentials and model access.`);
     if ([402, 429].includes(response.status)) throw new ImageError(`${provider} image limit reached. Check available credits or retry later.`);
+    if (response.status >= 500) throw new ImageError(`${provider} is temporarily unavailable. Try again later.`);
     throw new ImageError(`${provider} couldn't generate this image. Try again or adjust the brief.`);
   }
   return response.json();
@@ -70,14 +83,29 @@ For purely creative concepts, skip search. Call image_generation once and return
 export async function nvidiaTrialImage(scene: string, signal: AbortSignal) {
   const token = process.env.NVIDIA_API_KEY;
   if (!token) throw new ImageError("NVIDIA_API_KEY is required for Cosmos testing.");
-  const response = await requestImage(
-    "NVIDIA",
-    "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano",
-    token,
-    JSON.stringify({ model_mode: "text2image", prompt: scene, resolution: "720_1_1", num_frames: 1 }),
-    signal,
-  );
-  return response === null ? null : imageData(response.b64_image);
+  // Leave time for Cloudflare when a fallback is configured.
+  const hasFallback = process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_API_TOKEN;
+  const timeout = AbortSignal.timeout(hasFallback ? 15000 : 45000);
+  try {
+    const response = await requestImage(
+      "NVIDIA",
+      "https://ai.api.nvidia.com/v1/cosmos/nvidia/cosmos3-nano",
+      token,
+      JSON.stringify({
+        model_mode: "text2image", prompt: scene, resolution: "720_1_1", num_frames: 1,
+        num_inference_steps: 50, guidance_scale: 4, flow_shift: 3,
+      }),
+      AbortSignal.any([signal, timeout]),
+    );
+    const image = imageData(response?.b64_image);
+    console.info("NVIDIA Cosmos generated an image.");
+    return image;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (timeout.aborted) throw new NvidiaUnavailable("NVIDIA Cosmos timed out.");
+    if (error instanceof TypeError) throw new NvidiaUnavailable("Could not connect to NVIDIA Cosmos.");
+    throw error;
+  }
 }
 
 export async function cloudflareImage(scene: string, signal: AbortSignal) {
@@ -92,6 +120,32 @@ export async function cloudflareImage(scene: string, signal: AbortSignal) {
   const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(CLOUDFLARE_ACCOUNT_ID)}/ai/run/@cf/black-forest-labs/flux-2-klein-4b`;
   const response = await requestImage("Cloudflare", url, CLOUDFLARE_API_TOKEN, form, signal);
   return imageData(response.result?.image);
+}
+
+// A corrective prompt should use the last working provider for this generation only.
+export function sceneRenderer(trial: boolean, signal: AbortSignal) {
+  const { CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN } = process.env;
+  if (!trial && !CLOUDFLARE_ACCOUNT_ID && !CLOUDFLARE_API_TOKEN) return null;
+
+  let fallbackReason: string | undefined;
+  return async (scene: string) => {
+    if (trial && !fallbackReason) {
+      try {
+        return await nvidiaTrialImage(scene, signal);
+      } catch (error) {
+        if (!(error instanceof NvidiaUnavailable) || !CLOUDFLARE_ACCOUNT_ID || !CLOUDFLARE_API_TOKEN) throw error;
+        fallbackReason = error.message;
+        console.warn(fallbackReason, "Using Cloudflare for this image.");
+      }
+    }
+    try {
+      return await cloudflareImage(scene, signal);
+    } catch (error) {
+      if (!fallbackReason || signal.aborted) throw error;
+      const message = error instanceof ImageError ? error.message : "Cloudflare image generation failed.";
+      throw new ImageError(`${fallbackReason} ${message}`);
+    }
+  };
 }
 
 export const sceneInstruction = `Write a concise English image generation prompt, with the subject first.
