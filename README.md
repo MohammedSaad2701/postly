@@ -2,6 +2,12 @@
 
 Postly is a social media composer and scheduler. Draft captions and images, connect social accounts through Zernio, and track scheduled and published posts from one dashboard. The current interface supports Instagram, Facebook, LinkedIn, and X.
 
+## Demo
+
+![Postly Demo](frontend/public/postly.gif)
+
+[Download Demo](frontend/public/postly.mp4)
+
 ## Run locally
 
 Use Node.js **22.13 or later on the Node 22 release line**, or Node.js **24 LTS**, with npm. You'll also need a MongoDB database and a Zernio API key. MongoDB Atlas works for this setup. For self-hosted MongoDB, use a replica set because account sync uses transactions.
