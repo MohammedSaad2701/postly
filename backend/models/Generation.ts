@@ -16,6 +16,8 @@ const generationSchema = new Schema(
       type: String,
       required: true,
     },
+    illustration: Boolean,
+    captionFallback: Boolean,
     mediaUrl: {
       type: String,
     },

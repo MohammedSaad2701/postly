@@ -1,14 +1,9 @@
 import { Response, NextFunction } from "express";
-import { GoogleGenAI } from "@google/genai";
-import { InferenceClient } from "@huggingface/inference";
+import { compose } from "../services/composer.js";
 import { Generation } from "../models/Generation.js";
 import { AuthRequest } from "../middlewares/authMiddleware.js";
 import { cloudinary } from "../config/cloudinary.js";
 import { Post } from "../models/Post.js";
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-});
 
 export const generatePost = async (
   req: AuthRequest,
@@ -40,84 +35,11 @@ export const generatePost = async (
       return;
     }
 
-    const systemInstruction = `You are an expert social media manager.
-      Create engaging content for social media based on the user request.
-      Keep the tone ${tone}. Add relevant hashtags and emojis.
-    Return ONLY a raw valid JSON object with no markdown backticks using this structure:
-{
-  "content": "the actual social media post text",
-  "imagePrompt": "an optimized detailed visual description prompt for AI image generator"
-}`;
-
-    const interaction = await ai.interactions.create({
-      model: "gemini-3.5-flash",
-      input: `${systemInstruction}\n\nTopic/Prompt: ${prompt}`,
-    });
-
-    let content = "";
-    let imagePrompt = prompt;
-
-    try {
-      const rawText = interaction.output_text || "";
-      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
-      const data = jsonMatch
-        ? JSON.parse(jsonMatch[0])
-        : { content: rawText, imagePrompt: prompt };
-
-      content = data.content || rawText;
-      imagePrompt = data.imagePrompt || prompt;
-    } catch (e) {
-      content = interaction.output_text || "";
+    if (!prompt.trim()) {
+      res.status(400).json({ success: false, message: "Prompt is required" });
+      return;
     }
-
-    let mediaUrl = "";
-    let mediaType: "image" | undefined = undefined;
-    let imageError: string | undefined;
-
-    if (generateImage) {
-      try {
-        const hfToken = process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY;
-        if (!hfToken) {
-          throw new Error("Image generation is not configured. Set HF_TOKEN on the server.");
-        }
-
-        if (
-          !process.env.CLOUDINARY_CLOUD_NAME ||
-          !process.env.CLOUDINARY_API_KEY ||
-          !process.env.CLOUDINARY_API_SECRET
-        ) {
-          throw new Error("Image storage is not configured. Check the Cloudinary server settings.");
-        }
-
-        const imageClient = new InferenceClient(hfToken);
-        const imageBlob = await imageClient.textToImage({
-          provider: "fal-ai",
-          model: "black-forest-labs/FLUX.1-schnell",
-          inputs: imagePrompt,
-        }, { outputType: "blob" });
-
-        const arrayBuffer = await imageBlob.arrayBuffer();
-        const buffer = Buffer.from(arrayBuffer);
-        if (buffer.length === 0) {
-          throw new Error("The image provider returned an empty image.");
-        }
-        const mimeType = imageBlob.type || "image/png";
-        const base64Image = `data:${mimeType};base64,${buffer.toString("base64")}`;
-
-        const uploadResponse = await cloudinary.uploader.upload(base64Image, {
-          folder: "saas_social_posts",
-        });
-
-        if (!uploadResponse.secure_url) {
-          throw new Error("Cloudinary did not return an image URL.");
-        }
-        mediaUrl = uploadResponse.secure_url;
-        mediaType = "image";
-      } catch (imgError) {
-        imageError = imgError instanceof Error ? imgError.message : "Unknown image generation error";
-        console.error("Image generation failed:", imageError);
-      }
-    }
+    const { content, mediaUrl, imageError, captionFallback, illustration } = await compose(prompt.trim(), tone, generateImage);
 
     const generation = await Generation.create({
       user: req.user._id,
@@ -126,6 +48,8 @@ export const generatePost = async (
       mediaUrl,
       mediaType: mediaUrl ? "image" : undefined,
       tone,
+      illustration,
+      captionFallback,
     });
 
     res.status(201).json({
@@ -201,6 +125,28 @@ export const schedulePost = async (
 
     let mediaUrl: string | undefined = req.body.mediaUrl;
     let mediaType: "image" | "video" | undefined = req.body.mediaType;
+
+    if (req.body.storedImageId && !req.file) {
+      const stored = await Generation.findOne({ _id: req.body.storedImageId, user: req.user._id });
+      if (!stored?.mediaUrl) {
+        res.status(404).json({ success: false, message: "Saved image unavailable" });
+        return;
+      }
+      mediaUrl = stored.mediaUrl;
+      if (mediaUrl.startsWith("data:image/")) {
+        try {
+          const upload = await cloudinary.uploader.upload(mediaUrl, { folder: "saas_social_posts", timeout: 15000 });
+          if (!upload.secure_url) throw new Error("Missing image URL");
+          mediaUrl = upload.secure_url;
+          stored.mediaUrl = mediaUrl;
+          await stored.save();
+        } catch {
+          res.status(503).json({ success: false, message: "Check Cloudinary credentials before scheduling. Your image is saved." });
+          return;
+        }
+      }
+      mediaType = "image";
+    }
 
     if (req.file) {
       const result = await new Promise<any>((resolve, reject) => {

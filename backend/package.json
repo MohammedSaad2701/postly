@@ -15,6 +15,7 @@
   "dependencies": {
     "@google/genai": "^2.21.0",
     "@huggingface/inference": "^4.13.28",
+    "@resvg/resvg-js": "^2.6.2",
     "@zernio/node": "^0.2.692",
     "bcryptjs": "^3.0.3",
     "cloudinary": "^2.11.0",
