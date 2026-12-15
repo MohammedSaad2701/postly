@@ -10,7 +10,7 @@ Postly is a social media composer and scheduler. Draft captions and images, conn
 
 ## Run locally
 
-Use Node.js **22.13 or later on the Node 22 release line**, or Node.js **24 LTS**, with npm. You'll also need a MongoDB database and a Zernio API key. MongoDB Atlas works for this setup. For self-hosted MongoDB, use a replica set because account sync uses transactions.
+Use Node.js **22.13 or later on the Node 22 release line**, or Node.js **24 LTS**, with npm.
 
 From the repository root, install the backend dependencies and copy the [environment template](backend/.env.example). Run the copy command only when setting up a new environment.
 
@@ -34,41 +34,35 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite, usually `http://localhost:5173`. The API defaults to `http://localhost:3000`. If Vite uses a different port, update `CLIENT_URL` to match and restart the backend. If you change the API URL, set `VITE_API_BASE_URL` in `frontend/.env.local` and restart Vite.
+Open the URL printed by Vite, usually `http://localhost:5173`. The API defaults to `http://localhost:3000`.
 
-## Environment variables and API keys
+## Configure the backend
 
-Keep API keys, database credentials, and the JWT signing secret in `backend/.env` or your backend host's environment settings. The frontend only needs the public API base URL.
+Set these values in `backend/.env`, or in your backend host's environment settings. Restart the backend after changing them.
 
-| Variable | When to set it | Where it comes from |
-| --- | --- | --- |
-| `MONGO_URI` | Required for the backend | MongoDB connection string from [Atlas Connect](https://www.mongodb.com/docs/atlas/driver-connection/) or your own replica set. Include your database name and allow connections from the API host. |
-| `JWT_SECRET` | Required for login | Generate a random signing secret locally with `openssl rand -hex 32`. |
-| `ZERNIO_API_KEY` | Required for the backend | Create an API key with read and write access in the Zernio workspace used by Postly. The integration creates profiles, connects social accounts, uploads media, and publishes posts. [Zernio documentation](https://docs.zernio.com/) |
-| `GEMINI_API_KEY` | Required for AI captions. Also enables image planning and review, and can generate images if the key has access to the image model. | Create a Gemini API key in [Google AI Studio](https://ai.google.dev/gemini-api/docs/api-key). Manual scheduling works without it. |
-| `PORT` | Optional backend setting | Defaults to `3000`. On a hosting service, use the port supplied by the host. |
-| `CLIENT_URL` | Set when the frontend uses a different origin | Defaults to `http://localhost:5173`. Use the exact frontend origin without a trailing slash. |
-| `VITE_API_BASE_URL` | Frontend setting for a non-default API URL | Defaults to `http://localhost:3000`. Set it to the API origin without an `/api` suffix. |
+### Database and sign-in
 
-Zernio handles the social authorization flow, so Postly doesn't require individual Instagram, Facebook, LinkedIn, or X API keys. Cloudinary credentials aren't needed for new uploads. Existing drafts with a public media URL can still use it.
+- `MONGO_URI` connects Postly to the database where it stores users, linked accounts, drafts, and scheduled posts. Use the connection string from an Atlas free cluster or a self-hosted replica set. Include your database name and allow connections from the backend host. Account sync uses transactions, which require a replica set for self-hosted MongoDB. [Atlas free cluster setup](https://www.mongodb.com/docs/atlas/tutorial/deploy-free-tier-cluster/) · [Connection strings](https://www.mongodb.com/docs/atlas/driver-connection/)
+- `JWT_SECRET` signs the tokens Postly issues when users register or sign in. Generate it locally with `openssl rand -hex 32`.
 
-## Image providers and alternatives
+### Social accounts and publishing
 
-Set the optional provider credentials in `backend/.env` and restart the backend. Leave credentials for unused providers blank. The image provider selection is separate from caption generation, which uses Gemini.
+- `ZERNIO_API_KEY` lets Postly link social accounts, upload media, and publish scheduled posts through Zernio. Create one read/write key in your Zernio workspace. Zernio handles authorization for each social platform. [Zernio API setup](https://docs.zernio.com/)
 
-| Provider | Backend settings | What Postly uses |
-| --- | --- | --- |
-| OpenAI | `OPENAI_API_KEY` | Image generation through the Responses API, with web search available for public references. Requires access to the configured OpenAI models. [API keys](https://developers.openai.com/api/docs/guides/api-keys) · [Image generation](https://developers.openai.com/api/docs/guides/tools-image-generation) |
-| Cloudflare Workers AI | `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` | FLUX.2 Klein 4B. Use the account ID and a Workers AI REST API token scoped to that account. [Cloudflare setup](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) |
-| Hugging Face | `HF_TOKEN` or its alias `HUGGINGFACE_API_KEY` | FLUX.1 Schnell through Hugging Face Inference Providers and fal.ai. Use a Hugging Face token with the **Make calls to Inference Providers** permission. [Hugging Face setup](https://huggingface.co/docs/inference-providers/en/index) |
-| Google Gemini | `GEMINI_API_KEY` | Uses the same key as captions. Image generation requires access to the configured Gemini image model and available quota. [Gemini API keys](https://ai.google.dev/gemini-api/docs/api-key) |
-| NVIDIA Cosmos trial | `NVIDIA_API_KEY`, `NODE_ENV=development`, and `NVIDIA_IMAGE_TRIAL=true` | Opt-in local trial using Cosmos 3 Nano. Check that your NVIDIA key can access the hosted model. [NVIDIA API reference](https://build.nvidia.com/nvidia/cosmos3-nano/apireference) |
+Zernio includes API access and two connected social accounts for free. Publishing to X incurs separate per-request charges. [Zernio pricing](https://docs.zernio.com/pricing)
 
-With NVIDIA trial mode off, Postly selects **OpenAI**, then **Cloudflare**, then **Hugging Face**, then **Gemini**, based on which credentials are configured. OpenAI and Cloudflare are treated as explicitly selected providers. If either is selected and fails, the draft stays available for retry. If Hugging Face fails, Postly can try Gemini.
+### Optional AI features
 
-When NVIDIA trial mode is on, Postly tries NVIDIA first. If NVIDIA is unavailable, rate limited, or takes more than 15 seconds, Postly tries Cloudflare when both Cloudflare settings are configured. An NVIDIA authentication error or rejected brief stops the image attempt.
+- `GEMINI_API_KEY` enables AI captions. Postly also uses Gemini 3.1 Flash-Lite to turn the brief into an image prompt and check whether the generated image matches. Flash-Lite has a free API tier. [Get a Gemini API key](https://ai.google.dev/gemini-api/docs/api-key) · [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite)
+- `CLOUDFLARE_ACCOUNT_ID` identifies your Cloudflare account, and `CLOUDFLARE_API_TOKEN` authorizes Workers AI requests for that account. Set both to generate images with FLUX.2 Klein 4B within the Workers AI free daily allowance. Gemini's own image generation model requires billing. [Create a Workers AI token](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) · [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [Gemini image pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-image)
 
-For a simple configuration, start with Gemini for captions and enable either Gemini image generation or Cloudflare for images. You can also turn off **AI image** and generate captions only.
+For captions only, set the Gemini key and turn off **AI image** in the composer. For manual scheduling, leave all AI credentials blank and write posts in **Scheduler**.
+
+### Custom local URLs
+
+- `PORT` changes the backend's listening port from the default of `3000`.
+- `CLIENT_URL` sets the frontend origin allowed by the backend. It defaults to `http://localhost:5173`. If Vite picks another port, set this to the exact frontend origin without a trailing slash.
+- `VITE_API_BASE_URL` tells the frontend where to send API requests. For a custom API URL, set it in `frontend/.env.local` and restart Vite. It defaults to `http://localhost:3000`. Use the API origin without an `/api` suffix.
 
 ## Scheduling and deployment
 
