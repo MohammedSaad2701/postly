@@ -5,59 +5,59 @@ import api from "../api/axios";
 
 function Dashboard() {
   const [stats, setStats] = useState({
-    scheduled: 0,
-    published: 0,
-    connectedAccount: 0,
+    scheduled: null as number | null,
+    published: null as number | null,
+    connectedAccount: null as number | null,
   });
   const [activities, setActivities] = useState<any[]>([]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal, timeout: 8000 };
+    let refreshing = false;
+
     const fetchDashboardData = async () => {
+      if (refreshing || controller.signal.aborted) return;
+      refreshing = true;
       try {
-        // Safe Promise Handling (Taake 1 Endpoint Fail Hone Par Sab Crash Na Ho)
         const [postsRes, accountsRes, activityRes] = await Promise.allSettled([
-          api.get("/api/posts"),
-          api.get(`/api/accounts?t=${Date.now()}`),
-          api.get("/api/activity")
+          api.get("/api/posts", options),
+          api.get("/api/accounts", options),
+          api.get("/api/activity", options),
         ]);
+        if (controller.signal.aborted) return;
 
-        // 1. Process Posts Response
-        let scheduledCount = 0;
-        let publishedCount = 0;
-        if (postsRes.status === "fulfilled") {
-          const rawPosts = postsRes.value.data;
-          const posts = Array.isArray(rawPosts) ? rawPosts : rawPosts?.posts || [];
-          scheduledCount = posts.filter((p: any) => p.status === "scheduled").length;
-          publishedCount = posts.filter((p: any) => p.status === "published").length;
-        }
+        const rawPosts = postsRes.status === "fulfilled" ? postsRes.value.data : undefined;
+        const posts = Array.isArray(rawPosts) ? rawPosts : rawPosts?.posts;
+        const rawAccounts = accountsRes.status === "fulfilled" ? accountsRes.value.data : undefined;
+        const accounts = Array.isArray(rawAccounts) ? rawAccounts : rawAccounts?.accounts;
 
-        // 2. Process Accounts Response (FIXED ARRAY EXTRACTION)
-        let accountsCount = 0;
-        if (accountsRes.status === "fulfilled") {
-          const rawAccs = accountsRes.value.data;
-          const accounts = Array.isArray(rawAccs) ? rawAccs : rawAccs?.accounts || [];
-          // Count active or all returned accounts
-          accountsCount = accounts.filter((a: any) => a.status === "connected" || !a.status).length;
-        }
+        setStats(previous => ({
+          scheduled: Array.isArray(posts) ? posts.filter(post => post.status === "scheduled").length : previous.scheduled,
+          published: Array.isArray(posts) ? posts.filter(post => post.status === "published").length : previous.published,
+          connectedAccount: Array.isArray(accounts)
+            ? accounts.filter(account => account.status === "connected").length
+            : previous.connectedAccount,
+        }));
 
-        setStats({
-          scheduled: scheduledCount,
-          published: publishedCount,
-          connectedAccount: accountsCount,
-        });
-
-        // 3. Process Activity Response
         if (activityRes.status === "fulfilled") {
-          const rawAct = activityRes.value.data;
-          setActivities(Array.isArray(rawAct) ? rawAct : rawAct?.activities || []);
+          const rawActivity = activityRes.value.data;
+          const recent = Array.isArray(rawActivity) ? rawActivity : rawActivity?.activity ?? rawActivity?.activities;
+          if (Array.isArray(recent)) setActivities(recent);
         }
-
-      } catch (error: any) {
-        console.error("Error fetching dashboard data:", error);
+      } finally {
+        refreshing = false;
       }
     };
 
-    fetchDashboardData();
+    void fetchDashboardData();
+    const interval = window.setInterval(fetchDashboardData, 10000);
+    window.addEventListener("focus", fetchDashboardData);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", fetchDashboardData);
+    };
   }, []);
 
   const statCards = [
@@ -65,7 +65,6 @@ function Dashboard() {
       label: "Scheduled Posts",
       value: stats.scheduled,
       icon: ClockIcon,
-      trend: "+0 today",
     },
     {
       label: "Published Posts",
@@ -106,14 +105,16 @@ function Dashboard() {
                     <IconComponent className="size-5" />
                   </div>
                   <div className="text-3xl font-medium text-slate-800 tabular-nums">
-                    {card.value}
+                    {card.value ?? "—"}
                   </div>
                 </div>
 
-                <div className="text-xs text-emerald-600 bg-emerald-50 px-2 py-1 rounded-full flex items-center gap-1">
-                  <TrendingUp className="size-3" />
-                  {card.trend}
-                </div>
+                {card.trend && (
+                  <div className="text-xs text-emerald-600 bg-emerald-50 px-2 py-1 rounded-full flex items-center gap-1">
+                    <TrendingUp className="size-3" />
+                    {card.trend}
+                  </div>
+                )}
               </div>
 
               <p className="text-sm font-medium text-slate-500">{card.label}</p>
@@ -153,7 +154,7 @@ function Dashboard() {
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2 mb-1">
                     <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 font-medium text-slate-600">
-                      Published
+                      {activity.actionType === "AI_REPLY" ? "AI Reply" : "Published"}
                     </span>
                     <span className="text-xs text-slate-400 shrink-0">
                       {new Date(activity.createdAt).toLocaleString()}
