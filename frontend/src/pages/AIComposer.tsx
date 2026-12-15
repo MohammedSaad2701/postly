@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { PLATFORMS } from "../assets/assets"
-import { ArrowRightIcon, Calendar1Icon, Clock1Icon, HistoryIcon, Loader2Icon, TimerIcon, WandIcon, XIcon } from "lucide-react"
+import { ArrowRightIcon, Calendar1Icon, Clock1Icon, HistoryIcon, Loader2Icon, TimerIcon, Trash2Icon, ImagePlusIcon, WandIcon, XIcon } from "lucide-react"
 import api from "../api/axios"
 import toast from "react-hot-toast"
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -9,6 +9,7 @@ function AIComposer() {
   const [tone, setTone] = useState("Professional")
   const [generateImage, setGenerateImage] = useState(true)
   const [loading, setLoading] = useState(false)
+  const [busyId, setBusyId] = useState<string | null>(null)
   const [generations, setGenerations] = useState<any[]>([])
   
   const [activeScheduler, setActiveScheduler] = useState<any>(null)
@@ -29,7 +30,10 @@ function AIComposer() {
           if (!Array.isArray(generationList)) {
             throw new Error("Unexpected response while loading generations");
           }
-          setGenerations(generationList);
+          setGenerations(current => [
+            ...current,
+            ...generationList.filter(item => !current.some(gen => gen._id === item._id)),
+          ]);
         }
       } catch (error: any) {
         toast.error(error.response?.data?.message || error.message);
@@ -51,7 +55,8 @@ function AIComposer() {
     "Excited",
   ]
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (includeImage: boolean) => {
+    if (loading) return
     if (!prompt.trim()) {
       toast.error("Please enter a prompt")
       return
@@ -59,21 +64,52 @@ function AIComposer() {
     setLoading(true)
 
     try {
-      const { data } = await api.post("/api/posts/generate", { prompt, tone, generateImage }, { timeout: 60000 })
+      const { data } = await api.post("/api/posts/generate", { prompt, tone, generateImage: includeImage }, { timeout: 215000 })
       const generationData = data.data || data;
       setGenerations((prev) => [generationData, ...prev])
       setActiveScheduler(generationData)
       if (generationData.captionFallback) {
         toast("Image ready. Caption unavailable, so review and edit your prompt before scheduling.", { duration: 7000 })
-      } else if (data.imageError) {
-        toast.error(`Post created, but image generation failed: ${data.imageError}`)
+      } else if (data.imageUnavailable || (includeImage && !generationData.mediaUrl)) {
+        toast.error(`Caption saved. ${data.imageError || "Use Add image to retry."}`, { duration: 8000 })
       } else {
-        toast.success(generationData.illustration ? "Post ready with a generated illustration. FLUX was unavailable." : "Content generated successfully!")
+        toast.success(includeImage ? "Post and image ready" : "Caption ready")
       }
     } catch (error: any) {
       toast.error(error.response?.data?.message || "Generation failed. Please try again.")
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleDelete = async (id: string) => {
+    if (!window.confirm("Delete this generation from history? Scheduled posts will stay unchanged.")) return
+    setBusyId(id)
+    try {
+      await api.delete(`/api/posts/generations/${id}`)
+      setGenerations(prev => prev.filter(gen => gen._id !== id))
+      toast.success("Generation deleted")
+    } catch (error: any) {
+      const response = error.response
+      toast.error(response?.data?.message?.startsWith("Route not found")
+        ? "Your API server needs a restart to enable deletion."
+        : response?.data?.message || "Could not delete this generation. Please try again.")
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const handleAddImage = async (id: string, caption?: string) => {
+    setBusyId(id)
+    try {
+      const { data } = await api.post(`/api/posts/generations/${id}/image`, { replace: true, caption }, { timeout: 215000 })
+      setGenerations(prev => prev.map(gen => gen._id === id ? data.data : gen))
+      setActiveScheduler((current: any) => current?._id === id ? { ...data.data, content: current.content } : current)
+      toast.success("Image attached")
+    } catch (error: any) {
+      toast.error(error.response?.data?.message || "Could not attach an image. Please try again.")
+    } finally {
+      setBusyId(null)
     }
   }
 
@@ -124,46 +160,58 @@ function AIComposer() {
         <h1 className="text-3xl text-slate-700 tracking-tight font-medium">What should we create today?</h1>
       </div>
 
-      <div className="relative group mt-12">
-        <textarea
-          className="w-full px-6 py-6 bg-white border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 outline-none focus:border-slate-400 transition resize-none h-40"
-          placeholder="Share your idea... (e.g., Big news! We are launching our new product today. Check it out now!)" 
-          value={prompt} 
-          onChange={(e) => setPrompt(e.target.value)}
-        />
-
-        <div className="absolute bottom-4 right-2.5 flex items-center gap-3 text-sm">
-          <button 
-            type="button"
+      <div className="mt-12">
+        <div className="relative group">
+          <textarea
+            className="w-full px-6 pt-6 pb-16 bg-white border border-slate-300 rounded-xl text-slate-900 placeholder-slate-400 outline-none focus:border-slate-400 transition resize-none h-40"
             disabled={loading}
-            onClick={() => setGenerateImage(!generateImage)}
-            className="flex items-center gap-3 bg-amber-50 py-2 px-3 rounded-none border border-amber-200"
-          >
-            <span className="text-xs font-medium text-amber-800">AI Image</span>
-            <div className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full transition-colors duration-200 ease-in-out focus:outline-none ${generateImage ? "bg-amber-500" : "bg-slate-200"}`}>
-              <span className={`pointer-events-none size-4 transform translate-y-0.5 rounded-full bg-white transition ${generateImage ? "translate-x-4.5" : "translate-x-0.5"}`} />
-            </div>
-          </button>
+            maxLength={1000}
+            aria-label="Post brief"
+            placeholder="Who is this for, what’s happening, and what should they do? Example: Invite Bengaluru runners to our free 5K at Cubbon Park this Sunday at 7 am. Ask them to bring a friend."
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+          />
 
-          <button 
-            type="button"
-            onClick={handleGenerate}
-            disabled={loading}
-            className="bg-amber-400 hover:bg-amber-500 text-slate-900 flex items-center gap-2 px-4 py-2 rounded-none font-medium transition-colors disabled:opacity-50"
-          >
-            {loading ? (
-              <>
-                <Loader2Icon className="size-4 animate-spin" />
-                <span role="status">{generateImage ? "Creating post & image…" : "Writing caption…"}</span>
-              </>
-            ) : (
-              <>
-                <span>Generate</span>
-                <ArrowRightIcon className="size-4" />
-              </>
-            )}
-          </button>
+          <div className="absolute bottom-4 right-2.5 flex items-center gap-1 sm:gap-3 text-sm">
+            <label className="relative inline-flex cursor-pointer items-center gap-2 p-2 text-xs font-medium text-slate-700">
+              <input type="checkbox" role="switch" aria-label="AI image" className="peer sr-only"
+                checked={generateImage} disabled={loading}
+                aria-describedby="image-toggle-help"
+                onChange={event => {
+                  const enabled = event.target.checked
+                  setGenerateImage(enabled)
+                  if (enabled && prompt.trim()) void handleGenerate(true)
+                }} />
+              <span className="h-5 w-9 rounded-full bg-slate-300 peer-checked:bg-amber-500 peer-focus-visible:ring-2 peer-focus-visible:ring-slate-600 after:block after:size-4 after:rounded-full after:bg-white after:translate-x-0.5 after:translate-y-0.5 after:transition-transform peer-checked:after:translate-x-[18px]" />
+              AI image {generateImage ? "on" : "off"}
+            </label>
+
+            <button
+              type="button"
+              onClick={() => handleGenerate(generateImage)}
+              disabled={loading}
+              className="bg-amber-400 hover:bg-amber-500 text-slate-900 flex items-center gap-2 px-4 py-2 rounded-none font-medium transition-colors disabled:opacity-50"
+            >
+              {loading ? (
+                <>
+                  <Loader2Icon className="size-4 animate-spin" />
+                  <span role="status">{generateImage ? "Creating image…" : "Writing caption…"}</span>
+                </>
+              ) : (
+                <>
+                  <span>{generateImage ? "Post + image" : "Caption only"}</span>
+                  <ArrowRightIcon className="size-4" />
+                </>
+              )}
+            </button>
+          </div>
         </div>
+
+        <p id="image-toggle-help" className="mt-1 text-xs text-slate-500">
+          {generateImage
+            ? "Describe the subject and any style you want. Public references may be looked up online."
+            : "Turning on AI image with a filled brief creates the post and image immediately."}
+        </p>
       </div>
 
       <div className="flex flex-wrap justify-center gap-2">
@@ -171,6 +219,7 @@ function AIComposer() {
           <button 
             key={t} 
             type="button"
+            disabled={loading}
             onClick={() => setTone(t)}
             className={`px-4 py-1.5 rounded-none text-sm transition-all border ${
               tone === t 
@@ -206,7 +255,7 @@ function AIComposer() {
                     {new Date(gen.createdAt).toLocaleString()}
                   </span>
                   <span className="text-xs text-amber-800 bg-amber-50 px-2 py-0.5 rounded-none font-medium">
-                    {gen.illustration && "Illustration · "}{gen.tone}
+                    {gen.cover ? "Caption graphic · " : gen.illustration && "Illustration · "}{gen.tone}
                   </span>
                 </div>
                 
@@ -224,13 +273,24 @@ function AIComposer() {
                   </div>
                 )}
 
+                <button type="button" disabled={!!busyId} onClick={() => handleAddImage(gen._id)}
+                    className="flex items-center justify-center gap-2 py-2 border border-slate-200 text-sm text-slate-700 hover:bg-amber-50 disabled:opacity-50">
+                    {busyId === gen._id ? <Loader2Icon className="size-4 animate-spin" /> : <ImagePlusIcon className="size-4" />}
+                    {busyId === gen._id ? "Working…" : gen.mediaUrl ? "Regenerate image" : "Add image"}
+                  </button>
                 <div className="flex items-center gap-2 pt-2">
                   <button 
                     type="button"
+                    disabled={busyId === gen._id}
                     onClick={() => setActiveScheduler(gen)}
                     className="flex-1 bg-amber-400 hover:bg-amber-500 text-slate-900 text-xs py-2.5 rounded-none font-medium transition-all"
                   >
                     {gen.mediaUrl?.startsWith("data:") ? "Preview & download" : "Schedule Post"}
+                  </button>
+                  <button type="button" title="Delete generation" aria-label="Delete generation"
+                    disabled={!!busyId} onClick={() => handleDelete(gen._id)}
+                    className="p-2.5 text-slate-500 hover:text-red-700 hover:bg-red-50 disabled:opacity-50">
+                    <Trash2Icon className="size-4" />
                   </button>
                 </div>
               </div>
@@ -271,13 +331,17 @@ function AIComposer() {
               </div>
 
               <div className="bg-slate-50 rounded-2xl p-6 border border-slate-100 space-y-4">
-                <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">{activeScheduler.captionFallback ? "Original prompt · edit before scheduling" : "Generated Post"}{activeScheduler.illustration && " · Illustration"}</span>
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider font-semibold">{activeScheduler.captionFallback ? "Original prompt · edit before scheduling" : "Generated Post"}{activeScheduler.cover ? " · Caption graphic" : activeScheduler.illustration && " · Illustration"}</span>
                 <textarea
                   aria-label="Post caption"
                   className="w-full min-h-32 text-slate-800 text-sm leading-relaxed"
                   value={activeScheduler.content}
                   onChange={(event) => setActiveScheduler({ ...activeScheduler, content: event.target.value })}
                 />
+                <button type="button" disabled={!!busyId || scheduling} onClick={() => handleAddImage(activeScheduler._id, activeScheduler.content)}
+                  className="block text-sm font-medium underline disabled:opacity-50">
+                  {busyId === activeScheduler._id ? "Creating image…" : activeScheduler.mediaUrl ? "Regenerate image" : "Add image"}
+                </button>
                 {activeScheduler.mediaUrl?.startsWith("data:") && (
                   <div className="text-sm text-amber-900">
                     Saved in Postly. Cloudinary upload failed. Scheduling will retry the upload.
@@ -351,7 +415,7 @@ function AIComposer() {
               <button 
                 type="button"
                 onClick={handleSchedule} 
-                disabled={scheduling}
+                disabled={scheduling || busyId === activeScheduler._id}
                 className="w-full flex items-center justify-center gap-2 py-3 rounded-none bg-amber-400 text-slate-900 hover:bg-amber-500 transition-colors font-medium text-sm disabled:opacity-50"
               >
                 {scheduling ? (

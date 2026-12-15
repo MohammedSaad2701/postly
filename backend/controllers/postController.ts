@@ -1,5 +1,6 @@
 import { Response, NextFunction } from "express";
-import { compose } from "../services/composer.js";
+import { isObjectIdOrHexString } from "mongoose";
+import { addImage, compose } from "../services/composer.js";
 import { Generation } from "../models/Generation.js";
 import { AuthRequest } from "../middlewares/authMiddleware.js";
 import { cloudinary } from "../config/cloudinary.js";
@@ -12,8 +13,12 @@ export const generatePost = async (
 ): Promise<void> => {
   try {
     if (!req.user) { res.status(401).json({ success: false, message: "Unauthorized" }); return; }
-    const { prompt, tone = "Professional", generateImage = false } = req.body;
+    const { prompt, tone = "Professional", generateImage = true } = req.body;
 
+    if (typeof generateImage !== "boolean") {
+      res.status(400).json({ success: false, message: "Invalid image option" });
+      return;
+    }
     if (!prompt) {
       res.status(400).json({
         success: false,
@@ -39,7 +44,7 @@ export const generatePost = async (
       res.status(400).json({ success: false, message: "Prompt is required" });
       return;
     }
-    const { content, mediaUrl, imageError, captionFallback, illustration } = await compose(prompt.trim(), tone, generateImage);
+    const { content, mediaUrl, captionFallback, imageError } = await compose(prompt.trim(), tone, generateImage, String(req.user._id));
 
     const generation = await Generation.create({
       user: req.user._id,
@@ -48,15 +53,52 @@ export const generatePost = async (
       mediaUrl,
       mediaType: mediaUrl ? "image" : undefined,
       tone,
-      illustration,
       captionFallback,
     });
 
     res.status(201).json({
       success: true,
       data: generation,
-      ...(imageError && { imageError }),
+      imageError,
+      imageUnavailable: generateImage && !mediaUrl,
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteGeneration = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    if (!req.user) { res.sendStatus(401); return; }
+    if (!isObjectIdOrHexString(id)) { res.sendStatus(400); return; }
+    const result = await Generation.deleteOne({ _id: id, user: req.user._id });
+    // Scheduled posts can still reference the same remote image.
+    res.sendStatus(result.deletedCount ? 204 : 404);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const attachGenerationImage = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    if (!req.user) { res.sendStatus(401); return; }
+    if (!isObjectIdOrHexString(id)) { res.sendStatus(400); return; }
+    const filter = { _id: id, user: req.user._id };
+    const generation = await Generation.findOne(filter);
+    if (!generation) { res.sendStatus(404); return; }
+    if (generation.mediaUrl && req.body?.replace !== true) { res.json({ data: generation }); return; }
+    const caption = typeof req.body?.caption === "string" && req.body.caption.trim()
+      ? req.body.caption.trim().slice(0, 4000) : generation.content;
+    const image = await addImage(generation.prompt, caption, String(req.user._id));
+    const updated = await Generation.findOneAndUpdate(
+      { ...filter, mediaUrl: generation.mediaUrl ?? null },
+      { $set: { ...image, illustration: false, cover: false, mediaType: "image" } },
+      { new: true }
+    );
+    if (!updated) { res.sendStatus(409); return; }
+    res.json({ data: updated });
   } catch (error) {
     next(error);
   }

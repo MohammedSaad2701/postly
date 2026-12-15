@@ -45,7 +45,7 @@ app.get('/', (_req: Request, res: Response) => {
 app.use("/api/auth", authLimiter, authRouter)
 app.use("/api/oauth", socialAuthRoutes)
 app.use("/api/accounts", accountRouter)
-app.use("/api/posts/generate", aiLimiter);
+app.use(["/api/posts/generate", "/api/posts/generations/:id/image"], aiLimiter);
 app.use("/api/posts", postRouter)
 app.use("/api/activity", activityRouter)
 
