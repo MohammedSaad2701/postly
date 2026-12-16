@@ -49,14 +49,29 @@ Set these values in `backend/.env`, or in your backend host's environment settin
 
 - `ZERNIO_API_KEY` lets Postly link social accounts, upload media, and publish scheduled posts through Zernio. Create one read/write key in your Zernio workspace. Zernio handles authorization for each social platform. [Zernio API setup](https://docs.zernio.com/)
 
+Zernio also hosts images uploaded when you schedule a post. The Cloudinary configuration in the repository is unused, so you can leave Cloudinary credentials unset.
+
 Zernio includes API access and two connected social accounts for free. Publishing to X incurs separate per-request charges. [Zernio pricing](https://docs.zernio.com/pricing)
 
-### Optional AI features
+### AI captions and images
 
-- `GEMINI_API_KEY` enables AI captions. Postly also uses Gemini 3.1 Flash-Lite to turn the brief into an image prompt and check whether the generated image matches. Flash-Lite has a free API tier. [Get a Gemini API key](https://ai.google.dev/gemini-api/docs/api-key) · [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite)
+- `GEMINI_API_KEY` is required for AI-generated captions. When configured, Postly also uses Gemini 3.1 Flash-Lite for image prompt preparation and relevance checks. Flash-Lite has a free API tier. [Get a Gemini API key](https://ai.google.dev/gemini-api/docs/api-key) · [Gemini pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite)
 - `CLOUDFLARE_ACCOUNT_ID` identifies your Cloudflare account, and `CLOUDFLARE_API_TOKEN` authorizes Workers AI requests for that account. Set both to generate images with FLUX.2 Klein 4B within the Workers AI free daily allowance. Gemini's own image generation model requires billing. [Create a Workers AI token](https://developers.cloudflare.com/workers-ai/get-started/rest-api/) · [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/) · [Gemini image pricing](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-image)
+- `HF_TOKEN` or `HUGGINGFACE_API_KEY` enables FLUX.1 Schnell through Hugging Face. To use this provider, leave the Cloudflare credentials and `OPENAI_API_KEY` unset and the NVIDIA trial disabled.
 
 For captions only, set the Gemini key and turn off **AI image** in the composer. For manual scheduling, leave all AI credentials blank and write posts in **Scheduler**.
+
+#### Local NVIDIA Cosmos image trial
+
+Set these variables in `backend/.env` to try NVIDIA Cosmos as the first image provider during local development.
+
+```dotenv
+NODE_ENV=development
+NVIDIA_IMAGE_TRIAL=true
+NVIDIA_API_KEY=
+```
+
+Fill in `NVIDIA_API_KEY` and restart the backend. If NVIDIA is temporarily unavailable and both Cloudflare variables are set, Postly retries image generation through Cloudflare. The trial is active only when `NODE_ENV=development`.
 
 ### Custom local URLs
 
